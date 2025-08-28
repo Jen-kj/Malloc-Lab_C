@@ -9,6 +9,7 @@
  * NOTE TO STUDENTS: Replace this header comment with your own header
  * comment that gives a high level description of your solution.
  */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <assert.h>
@@ -277,7 +278,8 @@ static void *coalesce(void *bp){
     if(prev_alloc && next_alloc) {
     
     #ifdef NEXT_FIT
-    last_bp = bp;
+    // last_bp = bp;
+    last_bp = heap_listp;
     #endif
     
     return bp;
@@ -308,7 +310,8 @@ static void *coalesce(void *bp){
     }
 
     #ifdef NEXT_FIT
-    last_bp = bp;
+    // last_bp = bp;
+    last_bp = heap_listp;
     #endif
 
     return bp;
@@ -319,20 +322,65 @@ static void *coalesce(void *bp){
 /*
  * mm_realloc - Implemented simply in terms of mm_malloc and mm_free
  */
-void *mm_realloc(void *ptr, size_t size)
-{
-    void *oldptr = ptr;
-    void *newptr;
-    size_t copySize;
+// 변경) 현재, 새로 필요한 크기 계산 -> 축소(즉시 반환) or 확장(next 이웃 free-> 제자리 확장) or 새로 malloc
+void *mm_realloc(void *ptr, size_t size){
 
-    newptr = mm_malloc(size);
-    if (newptr == NULL)
-        return NULL;
-    copySize = *(size_t *)((char *)oldptr - SIZE_T_SIZE);
-    if (size < copySize)
-        copySize = size;
-    memcpy(newptr, oldptr, copySize);
-    mm_free(oldptr);
-    return newptr;
+    // 1. 변수 선언
+    void *oldptr = ptr;               // 현재 블록 주소
+    void *newptr;                     // 새 블록 주소
+
+    // 2. 블록 크기 계산 
+    size_t originsize = GET_SIZE(HDRP(oldptr));      // 현재
+    size_t newsize = size + DSIZE;                   // 새 할당 크기(요청 크기 + 오버헤드)
+
+    // 3. IF, 할당 블록 크기 같거나 작음 -> 복사 없이 즉시 반환
+    if(newsize <= originsize) return oldptr;
+
+       // 4. IF, 할당 블록이 더 큼 -> 확장 필요
+       else {
+          // 4-1. IF, NEXT 블록 free & 필요 크기 충분
+          size_t addsize = originsize + GET_SIZE(HDRP(NEXT_BLKP(oldptr)));        // 필요 크기: 현재+NEXT 블록크기
+          if(!GET_ALLOC(HDRP(NEXT_BLKP(oldptr))) && (newsize <= addsize)) {       // IF, NEXT 블록 free & 필요 크기 충분
+            PUT(HDRP(oldptr), PACK(addsize, 1));                                  // 헤더 갱신  
+            PUT(FTRP(oldptr), PACK(addsize, 1));                                  // 푸터 갱신
+            return oldptr;                                                        // 그대로 반환
+           }
+           
+           // 4-2. IF, 충분 X
+            else{
+                newptr = mm_malloc(newsize);                 // 새 블록 할당
+                if(newptr == NULL) return NULL;              
+                memmove(newptr, oldptr, newsize);            // newsize 바이트 복사
+                mm_free(oldptr);                             // 예전 블록 free
+                return newptr;                               // 새주소 반환
+            }
+        }
 }
+
+
+
+
+// // 기존) 항상 새로 할당 -> 복사 -> 기존 블록 해제
+// void *mm_realloc(void *ptr, size_t size)
+// {
+//     // 1. 필요 변수
+//     void *oldptr = ptr;                // 기존 블록 포인터
+//     void *newptr;                      // 새 블록 포인터
+//     size_t copySize;                   // 복사할 바이트 수
+
+// //    2. 원하는 크기의 블록 확보 
+//     newptr = mm_malloc(size);          
+//     if (newptr == NULL)                // -> 실패: NULL
+//         return NULL;
+
+//     copySize = *(size_t *)((char *)oldptr - SIZE_T_SIZE);
+
+// //    3. 새 블록이 더 작으면 -> 그 크기만 복사
+//     if (size < copySize)
+//         copySize = size;
+
+//     memcpy(newptr, oldptr, copySize);     // 내용을 새 블록으로 복사
+//     mm_free(oldptr);                      // 예전 블록 반납
+//     return newptr;                        // 새 블록 주소 반환
+// }
 
