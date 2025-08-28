@@ -47,6 +47,7 @@ team_t team = {
 #define SIZE_T_SIZE (ALIGN(sizeof(size_t)))
 
 
+
 // [1. 매크로]
 // 1. 크기, 정렬
 #define WSIZE      4                            // header/footer는 4바이트
@@ -70,7 +71,7 @@ team_t team = {
 #define PREV_BLKP(bp) ((char *)(bp) - GET_SIZE(((char *)(bp) - DSIZE)))           // 이전 블록 주소(=푸터): BP  - 전체 사이즈
 
 
-
+static void *last_bp;                       // [next-fit] 탐색 위치 시작점
 static void *extend_heap(size_t words);
 static size_t adjust_size(size_t size);
 static void *find_fit(size_t asize);
@@ -78,10 +79,10 @@ static void place(void *bp, size_t asize);
 static void *coalesce(void *bp);
 
 
+
 /*
  * mm_init - initialize the malloc package.
  */
-
 // [2. 초기화]
 static char *heap_listp = NULL;    // 힙 순회 시작점(= payload)
 
@@ -98,6 +99,9 @@ int mm_init(void){
 
     // 3. 순회 시작점: "프로로그의 payload"
     heap_listp += (2*WSIZE);
+    #ifdef NEXT_FIT
+    last_bp = heap_listp;                          // [next_fit]
+    #endif
 
     // 4. 첫 free 블록 만들기
     if(extend_heap(CHUNKSIZE/WSIZE) == NULL) return -1;
@@ -140,10 +144,11 @@ static size_t adjust_size(size_t size){
     return DSIZE *((size + DSIZE + (DSIZE-1)) / DSIZE);     // 8의 배수로 올림
 }
 
-// [5-2. 배치: first fit -> malloc 헬퍼]
+// [5-2. 배치: first/next fit -> malloc 헬퍼]
 static void *find_fit(size_t asize){
     void *bp;
 
+    #ifdef FIRST_FIT
     // header 다음 블록부터 ~ 에필로그 전(size = 0)까지 검사, 한 블록 검사 끝나면 다음 블록으로
     for(bp = NEXT_BLKP(heap_listp); GET_SIZE(HDRP(bp)) > 0; bp = NEXT_BLKP(bp)){
         // 이 블록이 free(alloc=0) 이고, 크기가 asize 이상이면 OK
@@ -152,6 +157,23 @@ static void *find_fit(size_t asize){
         }
     }
     return NULL;                             // 못 찾음
+
+    #elif defined(NEXT_FIT)
+    // 1) last_bp ~ 에필로그 전까지(size = 0)(끝)
+    for(bp = NEXT_BLKP(last_bp); GET_SIZE(HDRP(bp)) != 0; bp = NEXT_BLKP(bp)){
+        // 이 블록이 free(alloc=0) 이고, 크기가 asize 이상이면 OK
+        if(!GET_ALLOC(HDRP(bp)) && (asize <= GET_SIZE(HDRP(bp)))) {
+            return bp;                        // 빈방 발견
+        }
+    }
+    // 2) 시작 ~ last_bp 직전
+    for(bp = heap_listp; bp <= last_bp; bp = NEXT_BLKP(bp)){
+        if(!GET_ALLOC(HDRP(bp)) && (asize <= GET_SIZE(HDRP(bp)))) {
+            return bp;                        // 빈방 발견
+        }
+    }
+    return NULL;                             // 못 찾음
+    #endif
 }
 
 // [5-3. 분할 -> malloc 헬퍼]
@@ -168,7 +190,6 @@ static void place(void *bp, size_t asize){
         size_t remain = csize - asize;
         PUT(HDRP(next), PACK(remain, 0));           
         PUT(FTRP(next), PACK(remain, 0));
-
     }
     // 3. '빈방 < 16B' -> 분할X 통째로 주기 (스플린터 방지)
     else{
@@ -192,6 +213,11 @@ void *mm_malloc(size_t size)
     // 3. 맞는 free 블록 있으면: place -> bp 반환
     if((bp = find_fit(asize)) != NULL){
         place(bp, asize);         // 찾으면 배치(-> 남으면 split)
+        
+        #ifdef NEXT_FIT
+        last_bp = bp;
+        #endif
+        
         return bp;                // payload 포인터 반환
     }
     
@@ -200,6 +226,11 @@ void *mm_malloc(size_t size)
     if((bp = extend_heap(extendsize / WSIZE)) == NULL) return NULL;               // -> 그 크기만큼 힙 확장
 
     place(bp, asize);                                    // 사이즈만큼 할당 -> IF, 충분히 공간 남으면 split
+    
+    #ifdef NEXT_FIT
+    last_bp = bp;
+    #endif
+    
     return bp;                                           // bp 포인터 반환
 }
 
@@ -220,6 +251,8 @@ void *mm_malloc(size_t size)
 // [4-1. free 함수]
 void mm_free(void *bp){
 
+    if (!bp) return;
+
     // 1. 내가 돌려줄 블록의 '현재 크기'를 헤더에서 읽음
     size_t size = GET_SIZE(HDRP(bp));
 
@@ -239,10 +272,16 @@ static void *coalesce(void *bp){
     size_t next_alloc = GET_ALLOC(HDRP(NEXT_BLKP(bp)));    // 다음 블록의 'header' 보고 상태 확인
     size_t size = GET_SIZE(HDRP(bp));                      // 현재 블록 크기
 
-
     // 2. 합치기
     // CASE 1) 둘 다 free X -> 반환
-    if(prev_alloc && next_alloc) return bp;
+    if(prev_alloc && next_alloc) {
+    
+    #ifdef NEXT_FIT
+    last_bp = bp;
+    #endif
+    
+    return bp;
+    }
 
     // CASE 2) next만 free -> 현재 + next
     else if(prev_alloc && !next_alloc) {
@@ -257,6 +296,7 @@ static void *coalesce(void *bp){
         PUT(FTRP(bp), PACK(size, 0));              // 새 footer
         PUT(HDRP(PREV_BLKP(bp)), PACK(size, 0));   // 새 header (=prev의 헤더)
         bp = PREV_BLKP(bp);                        // 새 시작점: Prev
+    
     }
 
     // CASE 4) 둘 다 free -> prev + 현재 + next
@@ -264,8 +304,12 @@ static void *coalesce(void *bp){
         size += GET_SIZE(HDRP(PREV_BLKP(bp))) + GET_SIZE(HDRP(NEXT_BLKP(bp)));     // 전체 크기 증가
         PUT(HDRP(PREV_BLKP(bp)), PACK(size, 0));                                   // 새 header (=prev의 헤더)
         PUT(FTRP(NEXT_BLKP(bp)), PACK(size, 0));                                   // 새 footer
-        bp = PREV_BLKP(bp);                                                        // 새 시작점`: Prev
+        bp = PREV_BLKP(bp);                                                        // 새 시작점`: Pre
     }
+
+    #ifdef NEXT_FIT
+    last_bp = bp;
+    #endif
 
     return bp;
 
@@ -291,3 +335,4 @@ void *mm_realloc(void *ptr, size_t size)
     mm_free(oldptr);
     return newptr;
 }
+
